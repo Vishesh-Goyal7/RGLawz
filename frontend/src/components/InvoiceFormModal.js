@@ -5,7 +5,7 @@ import "../styles/CaseManagement.css";
 import "../styles/InvoiceModal.css";
 
 // ── Update this with the firm's actual PAN number ──────────────
-const PAN_NUMBER = "ABCDE1234F";
+const PAN_NUMBER = "AAKPG9905E";
 
 // ── Financial year helpers ─────────────────────────────────────
 const getFinancialYear = (dateStr) => {
