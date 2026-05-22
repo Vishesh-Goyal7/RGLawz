@@ -23,6 +23,15 @@ const formatDisplay = (dateVal) => {
   }).format(new Date(dateVal));
 };
 
+const formatDisplayNoYear = (dateVal) => {
+  if (!dateVal) return "—";
+  return new Intl.DateTimeFormat("en-IN", {
+    timeZone: "UTC",
+    day: "2-digit",
+    month: "2-digit",
+  }).format(new Date(dateVal));
+};
+
 /* ── shared table ────────────────────────────────────── */
 const HearingTable = ({ rows, isPast, isOverdue = false, modalDate, onUpdate, hearingLoading, allHearings = [], today = "" }) => {
   const isToday = modalDate === today;
@@ -30,7 +39,7 @@ const HearingTable = ({ rows, isPast, isOverdue = false, modalDate, onUpdate, he
   <table className={`cl-table${isOverdue ? " cl-table-overdue" : ""}`}>
     <thead>
       <tr>
-        <th className="cl-col-date">{isPast ? "Hearing Date" : "Previous Hearing Date"}</th>
+        <th className="cl-col-date">PDOH</th>
         <th className="cl-col-judge">Judge</th>
         <th className="cl-col-party">Petitioner</th>
         <th className="cl-col-party">Defendant</th>
@@ -43,9 +52,10 @@ const HearingTable = ({ rows, isPast, isOverdue = false, modalDate, onUpdate, he
       {rows.map((item) => {
         const prevDate = item.previousHearingDate || null;
         const verdict  = item.latestHearingId?.hearingVerdict || "—";
+        const isActive = item.caseStatus === "active";
         // isOverdueTip: case appears on this past date because its chain tip (not a completed hearing) is overdue
         const isOverdueTip = isPast && toLocalDateStr(item.latestHearingId?.hearingDate) === modalDate;
-        const showUpdate = isOverdue ? true : (isPast ? (!item.nextHearingDate || isOverdueTip) : true);
+        const showUpdate = isActive && (isOverdue ? true : (isPast ? (!item.nextHearingDate || isOverdueTip) : true));
 
         // For past and today non-overdue rows: find the hearing that actually occurred on modalDate
         const specificHearing = (isPast || isToday) && !isOverdue && modalDate
@@ -63,7 +73,7 @@ const HearingTable = ({ rows, isPast, isOverdue = false, modalDate, onUpdate, he
           if (specificHearing) {
             const isLatest = item.latestHearingId?._id?.toString() === specificHearing._id?.toString();
             const tipDate  = toLocalDateStr(item.latestHearingId?.hearingDate);
-            if (isLatest && tipDate && tipDate < today)
+            if (isActive && isLatest && tipDate && tipDate < today)
               return <span className="cl-update-pending">Update Pending</span>;
             return specificHearing.nextHearingDate
               ? formatDisplay(specificHearing.nextHearingDate)
@@ -76,7 +86,7 @@ const HearingTable = ({ rows, isPast, isOverdue = false, modalDate, onUpdate, he
           <tr key={item._id} className={isOverdue ? "cl-row-overdue" : ""}>
             <td className="cl-col-date">
               <span className="cl-truncate">
-                {formatDisplay(prevDate)}
+                {formatDisplayNoYear(prevDate)}
               </span>
             </td>
             <td className="cl-col-judge">
@@ -291,7 +301,7 @@ const CauseList = () => {
     const buildRows = (rows) =>
       rows.map((item) => {
         const prevDate = item.previousHearingDate
-          ? formatDisplay(item.previousHearingDate)
+          ? formatDisplayNoYear(item.previousHearingDate)
           : "N/A";
         const petitioner = item.petitioner || "—";
         const defendant  = item.defendant  || "—";
