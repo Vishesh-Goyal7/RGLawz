@@ -39,7 +39,7 @@ const HearingTable = ({ rows, isPast, isOverdue = false, modalDate, onUpdate, he
   <table className={`cl-table${isOverdue ? " cl-table-overdue" : ""}`}>
     <thead>
       <tr>
-        <th className="cl-col-date">PDOH</th>
+        <th className="cl-col-date">{isOverdue ? "Pending From" : "PDOH"}</th>
         <th className="cl-col-judge">Judge</th>
         <th className="cl-col-party">Petitioner</th>
         <th className="cl-col-party">Defendant</th>
@@ -51,7 +51,6 @@ const HearingTable = ({ rows, isPast, isOverdue = false, modalDate, onUpdate, he
     <tbody>
       {rows.map((item) => {
         const prevDate = item.previousHearingDate || null;
-        const verdict  = item.latestHearingId?.hearingVerdict || "—";
         const isActive = item.caseStatus === "active";
         // isOverdueTip: case appears on this past date because its chain tip (not a completed hearing) is overdue
         const isOverdueTip = isPast && toLocalDateStr(item.latestHearingId?.hearingDate) === modalDate;
@@ -66,6 +65,20 @@ const HearingTable = ({ rows, isPast, isOverdue = false, modalDate, onUpdate, he
           : null;
 
         const isDoneToday = isToday && !isOverdue && specificHearing?.hearingStatus === "done" && !!specificHearing?.nextHearingDate;
+
+        // Verdict: find the hearing whose nextHearingDate points to this modal date.
+        // That hearing was the one completed before this date, so its verdict is what we show.
+        const rowTargetDate = isOverdue
+          ? toLocalDateStr(item.latestHearingId?.hearingDate)
+          : modalDate;
+        const prevHearing = rowTargetDate
+          ? allHearings.find(
+              (h) =>
+                toLocalDateStr(h.nextHearingDate) === rowTargetDate &&
+                (h.caseId?._id || h.caseId)?.toString() === item._id?.toString()
+            )
+          : null;
+        const verdict = prevHearing?.hearingVerdict || "—";
 
         // Determine the next date to display in the Next Date column
         const nextDateNode = (() => {
@@ -86,7 +99,9 @@ const HearingTable = ({ rows, isPast, isOverdue = false, modalDate, onUpdate, he
           <tr key={item._id} className={isOverdue ? "cl-row-overdue" : ""}>
             <td className="cl-col-date">
               <span className="cl-truncate">
-                {formatDisplayNoYear(prevDate)}
+                {isOverdue
+                  ? formatDisplayNoYear(item.latestHearingId?.hearingDate)
+                  : formatDisplayNoYear(prevDate)}
               </span>
             </td>
             <td className="cl-col-judge">
@@ -263,9 +278,22 @@ const CauseList = () => {
   });
   const isPastModal     = modalDate && modalDate < today;
   const isTodayModal    = modalDate === today;
-  const pendingInModal  = overdueCases.filter(
-    (c) => !modalCases.some((m) => m._id === c._id)
-  );
+  const pendingInModal = overdueCases
+    .filter((c) => {
+      if (modalCases.some((m) => m._id === c._id)) return false;
+      const tipDate = c.latestHearingId
+        ? toLocalDateStr(c.latestHearingId.hearingDate)
+        : toLocalDateStr(c.previousHearingDate);
+      return tipDate && tipDate < modalDate;
+    })
+    .sort((a, b) => {
+      const aD = a.latestHearingId?.hearingDate ? new Date(a.latestHearingId.hearingDate) : null;
+      const bD = b.latestHearingId?.hearingDate ? new Date(b.latestHearingId.hearingDate) : null;
+      if (!aD && !bD) return 0;
+      if (!aD) return 1;
+      if (!bD) return -1;
+      return aD - bD;
+    });
 
   /* ── modal date navigation ───────────────────────────── */
   const allActiveDates = useMemo(() => {
@@ -708,6 +736,7 @@ const CauseList = () => {
                       modalDate={null}
                       onUpdate={handleUpdateClick}
                       hearingLoading={hearingLoading}
+                      allHearings={allHearings}
                     />
                   </>
                 )}
@@ -736,6 +765,7 @@ const CauseList = () => {
                 modalDate={null}
                 onUpdate={handleUpdateClick}
                 hearingLoading={hearingLoading}
+                allHearings={allHearings}
               />
             </div>
           </div>
