@@ -32,6 +32,17 @@ const formatDisplayNoYear = (dateVal) => {
   }).format(new Date(dateVal));
 };
 
+const formatSyncedAt = (iso) => {
+  if (!iso) return "";
+  return new Intl.DateTimeFormat("en-IN", {
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+    day: "2-digit",
+    month: "short",
+  }).format(new Date(iso));
+};
+
 /* ── shared table ────────────────────────────────────── */
 const HearingTable = ({ rows, isPast, isOverdue = false, modalDate, onUpdate, hearingLoading, allHearings = [], today = "" }) => {
   const isToday = modalDate === today;
@@ -168,6 +179,8 @@ const CauseList = () => {
   const [cases, setCases]       = useState([]);
   const [allHearings, setAllHearings] = useState([]);
   const [loading, setLoading]   = useState(true);
+  const [isOffline, setIsOffline] = useState(false);
+  const [syncedAt, setSyncedAt]   = useState(null);
 
   const [calYear, setCalYear]   = useState(new Date().getFullYear());
   const [calMonth, setCalMonth] = useState(new Date().getMonth());
@@ -181,14 +194,40 @@ const CauseList = () => {
   const fetchCases = useCallback(async () => {
     try {
       setLoading(true);
+
+      // If the OS reports no network at all, skip straight to the cache
+      // fallback instead of waiting out a timeout.
+      if (window.electronAPI && navigator.onLine === false) {
+        throw new Error("offline");
+      }
+
       const [casesRes, hearingsRes] = await Promise.all([
-        api.get("/cases", authHeaders),
-        api.get("/hearings", authHeaders),
+        api.get("/cases", { ...authHeaders, timeout: 8000 }),
+        api.get("/hearings", { ...authHeaders, timeout: 8000 }),
       ]);
-      setCases(casesRes.data.data || []);
-      setAllHearings(hearingsRes.data.data || []);
+      const casesData = casesRes.data.data || [];
+      const hearingsData = hearingsRes.data.data || [];
+
+      setCases(casesData);
+      setAllHearings(hearingsData);
+      setIsOffline(false);
+
+      const nowIso = new Date().toISOString();
+      setSyncedAt(nowIso);
+      window.electronAPI?.saveCauseListCache({
+        cases: casesData,
+        allHearings: hearingsData,
+        syncedAt: nowIso,
+      });
     } catch (err) {
       console.error("Failed to fetch data:", err);
+      const cached = await window.electronAPI?.loadCauseListCache?.();
+      if (cached?.success && cached.data) {
+        setCases(cached.data.cases || []);
+        setAllHearings(cached.data.allHearings || []);
+        setIsOffline(true);
+        setSyncedAt(cached.data.syncedAt || null);
+      }
     } finally {
       setLoading(false);
     }
@@ -605,6 +644,14 @@ const CauseList = () => {
           <button className="cl-nav-btn" onClick={nextMonth}>›</button>
         </div>
       </div>
+
+      {/* ── offline notice banner ── */}
+      {isOffline && (
+        <div className="cl-offline-banner">
+          <span className="cl-offline-dot" />
+          Offline — showing data as of {syncedAt ? formatSyncedAt(syncedAt) : "last sync"}
+        </div>
+      )}
 
       {/* ── overdue alert banner ── */}
       {!loading && overdueCases.length > 0 && (

@@ -113,6 +113,30 @@
   100% { background-position: 300% center; }
 }
 
+/* ── offline notice banner ──────────────────────────── */
+.cl-offline-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 20px;
+  background: #f6ece6;
+  border: 1px solid #d9b8a6;
+  border-radius: 12px;
+  color: #6f4a36;
+  font-size: 0.88rem;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.cl-offline-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #c0622a;
+  flex-shrink: 0;
+}
+
 /* ── calendar card ──────────────────────────────────── */
 .cl-calendar-card {
   flex: 1;                     /* fill remaining page height */

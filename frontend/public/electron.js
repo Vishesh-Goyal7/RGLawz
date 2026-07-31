@@ -1,6 +1,7 @@
-const { app, BrowserWindow, dialog } = require("electron");
+const { app, BrowserWindow, dialog, ipcMain } = require("electron");
 const { autoUpdater } = require("electron-updater");
 const path = require("path");
+const fs = require("fs/promises");
 
 let mainWindow;
 
@@ -14,11 +15,38 @@ function createWindow() {
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
+      preload: path.join(__dirname, "preload.js"),
     },
   });
 
   mainWindow.loadFile(path.join(__dirname, "index.html"));
 }
+
+function getCauseListCachePath() {
+  return path.join(app.getPath("userData"), "causelist-cache.json");
+}
+
+ipcMain.handle("causelist:save-cache", async (_event, payload) => {
+  try {
+    const filePath = getCauseListCachePath();
+    const tmpPath = `${filePath}.tmp`;
+    await fs.writeFile(tmpPath, JSON.stringify(payload), "utf-8");
+    await fs.rename(tmpPath, filePath);
+    return { success: true };
+  } catch (err) {
+    console.error("Failed to save cause list cache:", err);
+    return { success: false, error: err.message };
+  }
+});
+
+ipcMain.handle("causelist:load-cache", async () => {
+  try {
+    const raw = await fs.readFile(getCauseListCachePath(), "utf-8");
+    return { success: true, data: JSON.parse(raw) };
+  } catch (err) {
+    return { success: false, error: err.code === "ENOENT" ? "no-cache" : err.message };
+  }
+});
 
 function setupAutoUpdater() {
   autoUpdater.autoDownload = false;
