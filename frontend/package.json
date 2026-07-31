@@ -1,6 +1,6 @@
 {
   "name": "rglawz",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "private": true,
   "main": "build/electron.js",
   "homepage": "./",
@@ -42,7 +42,10 @@
       "build/**/*"
     ],
     "mac": {
-      "target": "dmg",
+      "target": [
+        "dmg",
+        "zip"
+      ],
       "category": "public.app-category.business",
       "icon": "public/logo.icns"
     },
