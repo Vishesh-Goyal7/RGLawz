@@ -62,6 +62,11 @@ const hearingSchema = new mongoose.Schema(
       enum: ["upcoming", "done"],
       default: "upcoming",
     },
+    nextHearingId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Hearing",
+      default: null,
+    },
     nextHearingDate: {
       type: Date,
       default: null,

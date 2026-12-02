@@ -2,6 +2,20 @@ const mongoose = require("mongoose");
 const Hearing = require("../models/Hearing");
 const Case = require("../models/Case");
 
+// Hearings are stored as calendar dates (UTC midnight); access unlocks on
+// that calendar day in India, regardless of the server's local timezone.
+const isFutureHearingDate = (value) => {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return false;
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit",
+  }).formatToParts(new Date());
+  const today = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
+  return date.toISOString().slice(0, 10) > `${today.year}-${today.month}-${today.day}`;
+};
+
+const futureHearingMessage = "Only the hearing date can be changed before the hearing day. Save the new date first; other details unlock on that date (India time).";
+
 const buildChangeLog = (existingHearing, updates) => {
   const changes = [];
 
@@ -25,8 +39,7 @@ const buildChangeLog = (existingHearing, updates) => {
 };
 
 // Returns the upcoming hearing (existing or newly created), or null if no nextHearingDate.
-// After calling this, update latestHearingId on the case to point to the returned hearing
-// so that latestHearingId always tracks the current tip of the chain.
+// Case summaries are recalculated from hearing dates after creating the next hearing.
 const ensureUpcomingHearingExists = async (hearingDoc, userId) => {
   if (!hearingDoc.nextHearingDate || !hearingDoc.caseId) return null;
 
@@ -54,6 +67,26 @@ const ensureUpcomingHearingExists = async (hearingDoc, userId) => {
   return newHearing;
 };
 
+// Newest hearing is the case head. Each older node points to its successor.
+const linkHearings = async (hearings) => {
+  const operations = hearings.flatMap((hearing, index) => {
+    const nextId = index > 0 ? hearings[index - 1]._id : null;
+    return String(hearing.nextHearingId || "") === String(nextId || "") ? [] : [{
+      updateOne: { filter: { _id: hearing._id }, update: { $set: { nextHearingId: nextId } } },
+    }];
+  });
+  if (operations.length) await Hearing.bulkWrite(operations);
+};
+
+const updateLinkedDate = async (hearing, field, value, userId) => {
+  await Hearing.findByIdAndUpdate(hearing._id, {
+    $set: { [field]: value, updatedBy: userId },
+    $push: { updateHistory: { updatedBy: userId, updatedAt: new Date(), changes: [
+      { field, oldValue: hearing[field], newValue: value },
+    ] } },
+  }, { runValidators: true });
+};
+
 const syncCaseFromHearing = async (
   caseId,
   hearingDoc,
@@ -63,21 +96,37 @@ const syncCaseFromHearing = async (
   const caseToUpdate = await Case.findById(caseId);
   if (!caseToUpdate) return;
 
+  // An edit does not determine the head: the most recent hearing date does.
+  const hearings = await Hearing.find({ caseId }).sort({
+    hearingDate: -1,
+    createdAt: -1,
+    _id: -1,
+  });
+  await linkHearings(hearings);
+  const latest = hearings[0];
+  if (!latest) return;
+  const latestDone = hearings.find((hearing) => hearing.hearingStatus === "done");
+
   const caseUpdates = {
-    latestHearingId: hearingDoc._id,
+    latestHearingId: latest._id,
     updatedBy: userId,
-    // Keep previousHearingDate in sync with the last completed hearing
-    previousHearingDate: hearingDoc.hearingDate,
+    previousHearingDate: latestDone?.hearingDate || null,
+    nextHearingDate: latest.hearingStatus === "upcoming"
+      ? latest.hearingDate
+      : latest.nextHearingDate || null,
   };
 
-  if (hearingDoc.nextHearingDate) {
-    caseUpdates.nextHearingDate = hearingDoc.nextHearingDate;
-    caseUpdates.caseStatus = "active";
-  } else {
-    caseUpdates.nextHearingDate = null;
-    if (finalCaseStatus) {
+  // A historical correction must not close or reopen the current case.
+  if (latest._id.toString() === hearingDoc._id.toString()) {
+    if (caseUpdates.nextHearingDate) {
+      caseUpdates.caseStatus = "active";
+    } else if (finalCaseStatus) {
       caseUpdates.caseStatus = finalCaseStatus;
     }
+  } else if (latest.hearingStatus === "upcoming" && hearingDoc.nextHearingDate) {
+    // Completing the current hearing may have just generated this new head.
+    const latestCompleted = latestDone?._id.toString() === hearingDoc._id.toString();
+    if (latestCompleted) caseUpdates.caseStatus = "active";
   }
 
   const caseChanges = [];
@@ -143,6 +192,15 @@ const createHearing = async (req, res) => {
       });
     }
 
+    if (!Number.isFinite(new Date(hearingDate).getTime())) {
+      return res.status(400).json({ success: false, message: "Invalid hearing date." });
+    }
+    if (isFutureHearingDate(hearingDate) && Object.keys(req.body).some(
+      (field) => !["caseId", "hearingDate"].includes(field)
+    )) {
+      return res.status(403).json({ success: false, message: futureHearingMessage });
+    }
+
     const linkedCase = await Case.findById(caseId);
     if (!linkedCase) {
       return res.status(404).json({
@@ -172,11 +230,8 @@ const createHearing = async (req, res) => {
       updateHistory: [],
     });
 
+    await ensureUpcomingHearingExists(hearing, req.user._id);
     await syncCaseFromHearing(caseId, hearing, req.user._id, null);
-    const upcomingHearing = await ensureUpcomingHearingExists(hearing, req.user._id);
-    if (upcomingHearing) {
-      await Case.findByIdAndUpdate(caseId, { latestHearingId: upcomingHearing._id });
-    }
 
     const populatedHearing = await Hearing.findById(hearing._id)
       .populate("caseId")
@@ -208,7 +263,7 @@ const getAllHearings = async (req, res) => {
       .populate("caseId")
       .populate("createdBy", "name email role")
       .populate("updatedBy", "name email role")
-      .sort({ hearingDate: -1, createdAt: -1 });
+      .sort({ hearingDate: -1, createdAt: -1, _id: -1 });
 
     return res.status(200).json({
       success: true,
@@ -291,7 +346,46 @@ const updateHearing = async (req, res) => {
       });
     }
 
-    if (!nextHearingDate && !finalCaseStatus) {
+    if (hearingDate !== undefined && !Number.isFinite(new Date(hearingDate).getTime())) {
+      return res.status(400).json({ success: false, message: "Invalid hearing date." });
+    }
+
+    const chain = await Hearing.find({ caseId: existingHearing.caseId }).sort({ hearingDate: -1, createdAt: -1, _id: -1 });
+    const position = chain.findIndex((hearing) => String(hearing._id) === String(existingHearing._id));
+    const isHead = position === 0;
+    const isSecond = position === 1;
+    const allowed = isHead
+      ? ["hearingDate", "appearedBy", "hearingVerdict", "hearingNotes", "nextHearingDate", "finalCaseStatus"]
+      : isSecond ? ["hearingVerdict", "hearingNotes", "nextHearingDate"] : ["hearingVerdict", "hearingNotes"];
+    if (Object.keys(req.body).some((field) => !allowed.includes(field))) {
+      return res.status(403).json({ success: false, message: isSecond
+        ? "Only verdict, order and next hearing date can be edited on the second hearing."
+        : "Only verdict and order can be edited on older hearings." });
+    }
+    if (isHead && hearingDate !== undefined && chain[1] && new Date(hearingDate) <= new Date(chain[1].hearingDate)) {
+      return res.status(400).json({ success: false, message: "The head hearing date must be after the second hearing date." });
+    }
+    if (nextHearingDate !== undefined && (isSecond || nextHearingDate)) {
+      if (!nextHearingDate || !Number.isFinite(new Date(nextHearingDate).getTime()) ||
+          new Date(nextHearingDate) <= new Date(hearingDate ?? existingHearing.hearingDate)) {
+        return res.status(400).json({ success: false, message: "Next hearing date must be after this hearing date." });
+      }
+    }
+
+    // Check both saved and proposed dates. Moving a future hearing to today
+    // must be saved on its own before recording the hearing's outcome.
+    const dateOnly = isFutureHearingDate(existingHearing.hearingDate) ||
+      isFutureHearingDate(hearingDate ?? existingHearing.hearingDate);
+    if (dateOnly && Object.keys(req.body).some((field) => field !== "hearingDate")) {
+      return res.status(403).json({ success: false, message: futureHearingMessage });
+    }
+
+    const effectiveNextHearingDate = nextHearingDate === undefined
+      ? existingHearing.nextHearingDate
+      : nextHearingDate;
+    const completingHearing = isHead && (nextHearingDate !== undefined || finalCaseStatus !== undefined);
+
+    if (completingHearing && !effectiveNextHearingDate && !finalCaseStatus) {
       return res.status(400).json({
         success: false,
         message:
@@ -300,7 +394,7 @@ const updateHearing = async (req, res) => {
     }
 
     if (
-      !nextHearingDate &&
+      completingHearing && !effectiveNextHearingDate &&
       !["decided", "settlement"].includes(finalCaseStatus)
     ) {
       return res.status(400).json({
@@ -324,8 +418,8 @@ const updateHearing = async (req, res) => {
         hearingNotes !== undefined
           ? hearingNotes?.trim() || ""
           : existingHearing.hearingNotes,
-      nextHearingDate: nextHearingDate || null,
-      hearingStatus: "done",
+      nextHearingDate: effectiveNextHearingDate || null,
+      hearingStatus: completingHearing ? "done" : existingHearing.hearingStatus,
       updatedBy: req.user._id,
     };
 
@@ -354,17 +448,33 @@ const updateHearing = async (req, res) => {
       .populate("updatedBy", "name email role")
       .populate("updateHistory.updatedBy", "name email role");
 
+    const caseId = updatedHearing.caseId._id;
+    if (isHead && chain[1] && new Date(existingHearing.hearingDate).getTime() !== new Date(updatedHearing.hearingDate).getTime()) {
+      await updateLinkedDate(chain[1], "nextHearingDate", updatedHearing.hearingDate, req.user._id);
+    }
+    if (isSecond && nextHearingDate !== undefined &&
+        new Date(nextHearingDate).getTime() !== new Date(chain[0].hearingDate).getTime()) {
+      // Correct the existing successor instead of creating a duplicate head.
+      await updateLinkedDate(chain[0], "hearingDate", new Date(nextHearingDate), req.user._id);
+    }
+
+    const latest = await Hearing.findOne({ caseId }).sort({
+      hearingDate: -1,
+      createdAt: -1,
+      _id: -1,
+    });
+
+    // Only the chronologically newest hearing can advance the schedule.
+    if (completingHearing && latest?._id.toString() === updatedHearing._id.toString()) {
+      await ensureUpcomingHearingExists(updatedHearing, req.user._id);
+    }
+
     await syncCaseFromHearing(
-      updatedHearing.caseId._id,
+      caseId,
       updatedHearing,
       req.user._id,
       updates.nextHearingDate ? null : finalCaseStatus
     );
-
-    const upcomingHearing = await ensureUpcomingHearingExists(updatedHearing, req.user._id);
-    if (upcomingHearing) {
-      await Case.findByIdAndUpdate(updatedHearing.caseId._id, { latestHearingId: upcomingHearing._id });
-    }
 
     return res.status(200).json({
       success: true,
@@ -420,7 +530,8 @@ const deleteHearing = async (req, res) => {
     await Hearing.findByIdAndDelete(id);
 
     // Re-sync the case from remaining hearings
-    const remaining = await Hearing.find({ caseId }).sort({ hearingDate: -1 });
+    const remaining = await Hearing.find({ caseId }).sort({ hearingDate: -1, createdAt: -1, _id: -1 });
+    await linkHearings(remaining);
 
     if (remaining.length === 0) {
       await Case.findByIdAndUpdate(caseId, {

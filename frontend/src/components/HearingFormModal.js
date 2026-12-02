@@ -11,6 +11,14 @@ const formatForDateInput = (dateString) => {
   return `${year}-${month}-${day}`;
 };
 
+const getTodayInIndia = () => {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit",
+  }).formatToParts(new Date());
+  const today = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
+  return `${today.year}-${today.month}-${today.day}`;
+};
+
 const HearingFormModal = ({ onClose, onSuccess, editingHearing, authHeaders }) => {
   const [formData, setFormData] = useState({
     caseId: "",
@@ -24,6 +32,36 @@ const HearingFormModal = ({ onClose, onSuccess, editingHearing, authHeaders }) =
 
   const [accessibleCases, setAccessibleCases] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [position, setPosition] = useState(null);
+  const [positionError, setPositionError] = useState("");
+  useEffect(() => {
+    if (!editingHearing) return;
+    let cancelled = false;
+    setPosition(null);
+    setPositionError("");
+    const caseId = editingHearing.caseId?._id || editingHearing.caseId;
+    api.get(`/hearings?caseId=${caseId}`, authHeaders).then((res) => {
+      if (cancelled) return;
+      const index = (res.data.data || []).findIndex((hearing) => hearing._id === editingHearing._id);
+      if (index < 0) throw new Error("Hearing not found");
+      setPosition(index);
+    }).catch(() => { if (!cancelled) setPositionError("Could not load hearing permissions. Reopen this form to try again."); });
+    return () => { cancelled = true; };
+  // eslint-disable-next-line
+  }, [editingHearing]);
+
+  const [today, setToday] = useState(getTodayInIndia);
+  useEffect(() => {
+    const timer = setInterval(() => setToday(getTodayInIndia()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const originalDate = formatForDateInput(editingHearing?.hearingDate);
+  const dateOnly = originalDate > today || formData.hearingDate > today;
+  const isHead = !editingHearing || position === 0;
+  const canEditDate = isHead;
+  const canEditDetails = (!editingHearing || position !== null) && !dateOnly;
+  const canEditNext = canEditDetails && (isHead || position === 1);
+
 
   useEffect(() => {
     fetchCases();
@@ -65,15 +103,23 @@ const HearingFormModal = ({ onClose, onSuccess, editingHearing, authHeaders }) =
     }));
   };
 
-  const buildPayload = () => ({
-    caseId: formData.caseId,
-    hearingDate: formData.hearingDate,
-    appearedBy: formData.appearedBy,
-    hearingVerdict: formData.hearingVerdict,
-    nextHearingDate: formData.nextHearingDate || null,
-    hearingNotes: formData.hearingNotes,
-    finalCaseStatus: formData.nextHearingDate ? null : formData.finalCaseStatus,
-  });
+  const buildPayload = () => {
+    if (!editingHearing) return dateOnly
+      ? { caseId: formData.caseId, hearingDate: formData.hearingDate }
+      : { ...formData, nextHearingDate: formData.nextHearingDate || null };
+    const payload = {};
+    if (canEditDate && formData.hearingDate !== originalDate) payload.hearingDate = formData.hearingDate;
+    if (canEditDetails) {
+      for (const field of ["hearingVerdict", "hearingNotes", ...(isHead ? ["appearedBy"] : [])]) {
+        if (formData[field] !== (editingHearing[field] || "")) payload[field] = formData[field];
+      }
+      if (canEditNext && formData.nextHearingDate !== formatForDateInput(editingHearing.nextHearingDate)) {
+        payload.nextHearingDate = formData.nextHearingDate || null;
+      }
+      if (isHead && formData.finalCaseStatus) payload.finalCaseStatus = formData.finalCaseStatus;
+    }
+    return payload;
+  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -81,7 +127,8 @@ const HearingFormModal = ({ onClose, onSuccess, editingHearing, authHeaders }) =
     try {
       setLoading(true);
 
-      if (!formData.nextHearingDate && !formData.finalCaseStatus) {
+      const payload = buildPayload();
+      if ((!editingHearing || payload.nextHearingDate === null) && !dateOnly && !formData.nextHearingDate && !formData.finalCaseStatus) {
         alert("If no next hearing date is entered, select Decided or Settlement.");
         return;
       }
@@ -89,11 +136,11 @@ const HearingFormModal = ({ onClose, onSuccess, editingHearing, authHeaders }) =
       if (editingHearing) {
         await api.put(
           `/hearings/${editingHearing._id}`,
-          buildPayload(),
+          payload,
           authHeaders
         );
       } else {
-        await api.post("/hearings", buildPayload(), authHeaders);
+        await api.post("/hearings", payload, authHeaders);
       }
 
       await onSuccess();
@@ -117,6 +164,20 @@ const HearingFormModal = ({ onClose, onSuccess, editingHearing, authHeaders }) =
         </div>
 
         <form className="hearing-form-grid" onSubmit={handleSubmit}>
+          {positionError && <p className="full-width" role="alert">{positionError}</p>}
+          {editingHearing && position !== null && (
+            <p className="full-width">
+              {position === 0 ? "Head hearing: hearing date can be changed." : position === 1
+                ? "Second hearing: only verdict, order and next hearing date can be changed."
+                : "Older hearing: only verdict and order can be changed."}
+            </p>
+          )}
+          {dateOnly && (
+            <p className="full-width" role="status">
+              Only the hearing date can be changed before the hearing day.
+              Save a preponed date first; other details unlock on that date (India time).
+            </p>
+          )}
           <div className="form-group">
             <label>Case</label>
             <select
@@ -139,6 +200,7 @@ const HearingFormModal = ({ onClose, onSuccess, editingHearing, authHeaders }) =
             <label>Hearing Date</label>
             <input
               type="date"
+              disabled={!canEditDate}
               name="hearingDate"
               value={formData.hearingDate}
               onChange={handleChange}
@@ -154,7 +216,8 @@ const HearingFormModal = ({ onClose, onSuccess, editingHearing, authHeaders }) =
               value={formData.appearedBy}
               onChange={handleChange}
               placeholder="Who handled this date?"
-              required={!!editingHearing}
+              required={false}
+              disabled={!canEditDetails || !isHead}
             />
           </div>
 
@@ -166,6 +229,7 @@ const HearingFormModal = ({ onClose, onSuccess, editingHearing, authHeaders }) =
               value={formData.nextHearingDate}
               onChange={handleChange}
               min={formData.hearingDate || undefined}
+              disabled={!canEditNext}
             />
           </div>
 
@@ -173,6 +237,7 @@ const HearingFormModal = ({ onClose, onSuccess, editingHearing, authHeaders }) =
             <div className="form-group">
               <label>Case Result</label>
               <select
+                disabled={!canEditDetails || !isHead}
                 name="finalCaseStatus"
                 value={formData.finalCaseStatus}
                 onChange={handleChange}
@@ -187,6 +252,7 @@ const HearingFormModal = ({ onClose, onSuccess, editingHearing, authHeaders }) =
           <div className="form-group full-width">
             <label>Verdict</label>
             <textarea
+              disabled={!canEditDetails}
               name="hearingVerdict"
               value={formData.hearingVerdict}
               onChange={handleChange}
@@ -197,6 +263,7 @@ const HearingFormModal = ({ onClose, onSuccess, editingHearing, authHeaders }) =
           <div className="form-group full-width">
             <label>Procedural Order</label>
             <textarea
+              disabled={!canEditDetails}
               name="hearingNotes"
               value={formData.hearingNotes}
               onChange={handleChange}
@@ -208,7 +275,7 @@ const HearingFormModal = ({ onClose, onSuccess, editingHearing, authHeaders }) =
             <button type="button" className="secondary-btn" onClick={onClose}>
               Cancel
             </button>
-            <button type="submit" className="primary-btn" disabled={loading}>
+            <button type="submit" className="primary-btn" disabled={loading || (!!editingHearing && position === null) || (dateOnly && !isHead)}>
               {loading
                 ? "Saving..."
                 : editingHearing

@@ -1,6 +1,6 @@
 {
   "name": "rglawz",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "private": true,
   "main": "build/electron.js",
   "homepage": "./",
@@ -25,8 +25,11 @@
     "test": "react-scripts test",
     "eject": "react-scripts eject",
     "electron:dev": "electron .",
-    "electron:build:mac": "react-scripts build && electron-builder --mac",
-    "electron:publish:mac": "react-scripts build && electron-builder --mac --publish always && node ../backend/scripts/cleanup-releases.js"
+    "electron:build:mac": "react-scripts build && electron-builder --mac --arm64 --publish never",
+    "electron:publish:mac": "react-scripts build && electron-builder --mac --arm64 --publish always",
+    "electron:build:win": "react-scripts build && electron-builder --win --x64 --publish never",
+    "electron:build:all": "react-scripts build && electron-builder --mac --arm64 --publish never && electron-builder --win --x64 --publish never",
+    "electron:publish:win": "react-scripts build && electron-builder --win --x64 --publish always"
   },
   "eslintConfig": {
     "extends": [
@@ -57,7 +60,30 @@
         "path": "/releases",
         "acl": null
       }
-    ]
+    ],
+    "afterPack": "scripts/after-pack.cjs",
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "public/logo.ico",
+      "signAndEditExecutable": false,
+      "artifactName": "${productName}-Setup-${version}-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "installerLanguages": [
+        "en_US"
+      ]
+    }
   },
   "browserslist": {
     "production": [
@@ -73,6 +99,8 @@
   },
   "devDependencies": {
     "electron": "^41.2.0",
-    "electron-builder": "^26.8.1"
+    "electron-builder": "^26.8.1",
+    "resedit": "^1.7.2",
+    "pe-library": "^0.4.1"
   }
 }

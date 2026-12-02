@@ -28,7 +28,9 @@ const CaseHearingsModal = ({ caseData, authHeaders, onClose }) => {
     try {
       setLoading(true);
       const res = await api.get(`/hearings?caseId=${caseData._id}`, authHeaders);
-      setHearings(res.data.data || []);
+      setHearings([...(res.data.data || [])].sort(
+        (a, b) => new Date(b.hearingDate) - new Date(a.hearingDate)
+      ));
     } catch (error) {
       console.error("Failed to fetch case hearings:", error);
     } finally {

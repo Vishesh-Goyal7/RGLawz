@@ -206,6 +206,7 @@ const createCase = async (req, res) => {
             hearingStatus: "upcoming",
             nextHearingDate: null,
           });
+          await Hearing.findByIdAndUpdate(doneHearing._id, { $set: { nextHearingId: chainTip._id } });
         } else {
           // No next date yet — done hearing is the tip for now
           chainTip = doneHearing;
