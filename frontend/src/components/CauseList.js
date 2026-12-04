@@ -795,16 +795,22 @@ const CauseList = () => {
 
       {/* ── overdue modal ── */}
       {overdueModalOpen && (
-        <div className="modal-overlay" onClick={() => setOverdueModalOpen(false)}>
+        <div className="modal-overlay">
           <div className="modal-card cl-date-modal" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
               <h3>
                 Pending Hearing Updates
                 <span className="cl-list-count cl-count-overdue">{overdueCases.length}</span>
               </h3>
-              <button className="close-btn" onClick={() => setOverdueModalOpen(false)}>×</button>
+              <div className="cl-modal-header-actions">
+                <button className="secondary-btn" onClick={() => setOverdueModalOpen(false)}>Back</button>
+                <button className="close-btn" aria-label="Close pending hearings" onClick={() => setOverdueModalOpen(false)}>×</button>
+              </div>
             </div>
             <div className="cl-table-wrapper">
+              {overdueCases.length === 0 && (
+                <p className="cl-empty">No pending hearing updates.</p>
+              )}
               <HearingTable
                 rows={overdueCases}
                 isPast={true}
@@ -825,7 +831,10 @@ const CauseList = () => {
           editingHearing={updatingHearing}
           authHeaders={authHeaders}
           onClose={closeHearingModal}
-          onSuccess={() => { fetchCases(); setOverdueModalOpen(false); setModalDate(null); }}
+          onSuccess={async () => {
+            await fetchCases();
+            if (!overdueModalOpen) setModalDate(null);
+          }}
         />
       )}
     </div>
